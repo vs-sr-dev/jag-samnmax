@@ -1,0 +1,41 @@
+; Copy to local.ini (never committed) and set the paths of this machine.  An environment
+; variable of the same name wins over the file.  Only RMAC and JAGINC are needed to build
+; the ROM; the rest are for the PC checks.
+;
+; RMAC: the Jaguar's assembler (rmac.exe); without it, "rmac" on the PATH.
+RMAC=C:\path\to\rmac.exe
+; JAGINC: the folder with the Jaguar SDK's include files (jaguar.inc ...).
+JAGINC=C:\path\to\jaguar\include
+; SCUMMVM_SRC: ScummVM's engines/scumm sources (tools/gen_opcodes.py regenerates the opcode
+; table from them; without it the committed csrc/scumm/opcodes_gen.h is kept).
+SCUMMVM_SRC=C:/path/to/scummvm/engines/scumm
+; SCUMMVM_EXE: ScummVM itself, for the oracle runs (tools/oracle_scummvm.ps1).
+SCUMMVM_EXE=C:\Program Files\ScummVM\scummvm.exe
+; BIGPEMU: BigPEmu's folder (tools/emu_log.py, tools/emu_shot.ps1), optional.
+BIGPEMU=C:\path\to\BigPEmu
+; NUKED_OPL: Nuked OPL3's sources (opl3.c, opl3.h) for scumm_pc --wav, optional.
+NUKED_OPL=C:/path/to/nuked-opl3
+; DESCUMM: scummvm-tools' descumm, for tools/script_dump.py, optional.
+DESCUMM=C:/path/to/descumm.exe
+; MI_DIR, MI_ORACLE: Monkey Island 1's files and its ScummVM runs, the engine's regression
+; tests (tools/sweep_cmp.py), optional.
+MI_DIR=C:/path/to/MI_1
+MI_ORACLE=C:/path/to/oracle/runs
+; FOA_DIR: Fate of Atlantis's files, unpacked from the disks with tools/lfg_extract.py.
+FOA_DIR=C:/path/to/foa_data
+
+; SCUMMVM_DBG: the oracle build of ScummVM (tools/scummvm_oracle.patch, -DDEBUG_ADLIB),
+; which also prints the OPL writes and the iMUSE calls: oracle_scummvm.ps1 -ScummVM <it>.
+SCUMMVM_DBG=C:/scummvm-dbg/scummvm.exe
+
+; ---- Sam & Max (this repository) ----
+; SNM_DIR: the game (SAMNMAX.000, SAMNMAX.001, MONSTER.SOU), e.g. the GOG install.  Read only.
+SNM_DIR=C:/path/to/Sam and Max Hit the Road
+; SNM_CD: a dump of the original CD-ROM, optional: SAMNMAX.EXE and the iMUSE drivers
+; (FM2.MSD ...) as a second oracle in DOSBox.  Read only, never copied into the repository.
+SNM_CD=C:/path/to/samnmax_cd
+; KB: the JaguarDocs knowledge base (tests/bench: mk_jcd.py, jaggd.py, the CD routines).
+KB=C:/path/to/JaguarDocs
+; SCUMMVM_SNM: this repository's oracle build of ScummVM (tools/scummvm_oracle.patch +
+; tools/scummvm_snm.patch: the resource heap, oracle_heap / oracle_heap_max).
+SCUMMVM_SNM=C:/scummvm-snm/scummvm.exe

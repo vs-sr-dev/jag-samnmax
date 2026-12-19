@@ -1,0 +1,474 @@
+diff --git a/audio/adlib.cpp b/audio/adlib.cpp
+index 370c06b..72e76c5 100644
+--- a/audio/adlib.cpp
++++ b/audio/adlib.cpp
+@@ -46,6 +46,10 @@ int g_oracle_cb = 0;
+ 
+ class MidiDriver_ADLIB;
+ struct AdLibVoice;
++void oracleAdlibTick();	// ORACLE PRINT (jag-samnmax)
++bool g_oracleRoundTimer = false;	// ORACLE PRINT (jag-samnmax)
++static thread_local bool g_oracleInTick = false;	// per thread: the mixer's callback must not pass while go() ticks
++static MidiDriver_ADLIB *g_oracleAdlib = nullptr;
+ 
+ // We use packing for the following two structs, because the code
+ // does simply copy them over from byte streams, without any
+@@ -931,6 +935,7 @@ static void createLookupTable() {
+ ////////////////////////////////////////
+ 
+ class MidiDriver_ADLIB : public MidiDriver {
++	friend void oracleAdlibTick();	// ORACLE PRINT (jag-samnmax)
+ 	friend class AdLibPart;
+ 	friend class AdLibPercussionChannel;
+ 
+@@ -1471,6 +1476,7 @@ int MidiDriver_ADLIB::open() {
+ #endif
+ 
+ 	_opl->start(new Common::Functor0Mem<void, MidiDriver_ADLIB>(this, &MidiDriver_ADLIB::onTimer));
++	g_oracleAdlib = this;	// ORACLE PRINT (jag-samnmax)
+ 	return 0;
+ }
+ 
+@@ -1632,7 +1638,23 @@ void MidiDriver_ADLIB::adlibWriteSecondary(byte reg, byte value) {
+ }
+ #endif
+ 
++// ORACLE PRINT (jag-samnmax): oracle_imuse_rounds.  The driver's timer (and iMUSE's with it)
++// runs from the game's rounds, not from the mixer thread: g_oracleRoundTimer drops the real
++// callbacks, and oracleAdlibTick() makes one when ScummEngine::go() asks (delta * 250 / 60
++// per round, as scumm_pc's advance_audio).  A script that waits for a beat then runs the same
++// number of rounds as scumm_pc.
++
++void oracleAdlibTick() {
++	if (!g_oracleAdlib)
++		return;
++	g_oracleInTick = true;
++	g_oracleAdlib->onTimer();
++	g_oracleInTick = false;
++}
++
+ void MidiDriver_ADLIB::onTimer() {
++	if (g_oracleRoundTimer && !g_oracleInTick)	// ORACLE PRINT
++		return;
+ 	g_oracle_cb++;	// ORACLE PRINT
+ 	if (_adlibTimerProc)
+ 		(*_adlibTimerProc)(_adlibTimerParam);
+diff --git a/engines/scumm/input.cpp b/engines/scumm/input.cpp
+index 3fe0674..0ddc8de 100644
+--- a/engines/scumm/input.cpp
++++ b/engines/scumm/input.cpp
+@@ -49,6 +49,8 @@
+ 
+ namespace Scumm {
+ 
++extern bool g_oracleDropRealMouse, g_oracleInjecting;	// ORACLE PRINT (jag-samnmax, scumm.cpp)
++
+ enum MouseButtonStatus {
+ 	msDown = 1,
+ 	msClicked = 2
+@@ -107,6 +109,12 @@ void ScummEngine_v80he::parseEvent(Common::Event event) {
+ #endif
+ 
+ void ScummEngine::parseEvent(Common::Event event) {
++	// ORACLE PRINT (jag-samnmax): a run driven by the rounds takes the mouse from its input file
++	// only (scumm.cpp g_oracleInjecting); the real one, over the offscreen window, is dropped
++	if (g_oracleDropRealMouse && !g_oracleInjecting && (event.type == Common::EVENT_MOUSEMOVE ||
++	    event.type == Common::EVENT_LBUTTONDOWN || event.type == Common::EVENT_RBUTTONDOWN ||
++	    event.type == Common::EVENT_LBUTTONUP || event.type == Common::EVENT_RBUTTONUP))
++		return;
+ 	// Handle Macintosh events before scaling the mouse coordinates.
+ 	//
+ 	// TODO: Don't allow menu while message banner is active. Don't allow
+diff --git a/engines/scumm/resource.cpp b/engines/scumm/resource.cpp
+index df195fe..452c8a1 100644
+--- a/engines/scumm/resource.cpp
++++ b/engines/scumm/resource.cpp
+@@ -891,6 +891,12 @@ byte ResourceManager::Resource::getResourceCounter() const {
+ 	return _flags & RF_USAGE;
+ }
+ 
++// ORACLE PRINT (jag-samnmax): the resource heap (oracle_heap).  g_oracleHeapRound >= 0: print
++// "res+ ROUND type idx size" for every resource made, "res- ROUND type idx size" for every one
++// freed, "exp ROUND old new" for every expiry, and oracleHeapStats' line after each round.
++int g_oracleHeapRound = -1;
++static uint32 g_oracleHeapPeak;
++
+ byte *ResourceManager::createResource(ResType type, ResId idx, uint32 size) {
+ 	debugC(DEBUG_RESOURCE, "_res->createResource(%s,%d,%d)", nameOfResType(type), idx, size);
+ 
+@@ -940,6 +946,10 @@ byte *ResourceManager::createResource(ResType type, ResId idx, uint32 size) {
+ 	}
+ 
+ 	_allocatedSize += size;
++	if (_allocatedSize > g_oracleHeapPeak)	// ORACLE PRINT
++		g_oracleHeapPeak = _allocatedSize;
++	if (g_oracleHeapRound >= 0)	// ORACLE PRINT
++		debug(1, "res+ %d %s %d %d", g_oracleHeapRound, nameOfResType(type), idx, size);
+ 
+ 	_types[type][idx]._address = ptr;
+ 	_types[type][idx]._size = size;
+@@ -1013,6 +1023,8 @@ void ResourceManager::nukeResource(ResType type, ResId idx) {
+ 	if (ptr != nullptr) {
+ 		debugC(DEBUG_RESOURCE, "nukeResource(%s,%d)", nameOfResType(type), idx);
+ 		_allocatedSize -= _types[type][idx]._size;
++		if (g_oracleHeapRound >= 0)	// ORACLE PRINT
++			debug(1, "res- %d %s %d %d", g_oracleHeapRound, nameOfResType(type), idx, _types[type][idx]._size);
+ 		_types[type][idx].nuke();
+ 	}
+ }
+@@ -1201,6 +1213,8 @@ void ResourceManager::expireResources(uint32 size) {
+ 	increaseResourceCounters();
+ 
+ 	debugC(DEBUG_RESOURCE, "Expired resources, mem %d -> %d", oldAllocatedSize, _allocatedSize);
++	if (g_oracleHeapRound >= 0)	// ORACLE PRINT
++		debug(1, "exp %d %d %d", g_oracleHeapRound, oldAllocatedSize, _allocatedSize);
+ }
+ 
+ void ResourceManager::freeResources() {
+@@ -1265,6 +1279,47 @@ bool ResourceManager::isResourceLoaded(ResType type, ResId idx) const {
+ 	return _types[type][idx]._address != nullptr;
+ }
+ 
++// ORACLE PRINT (jag-samnmax): after a round, "heap ROUND room R alloc A peak P buf B dyn D rel L
++// pin N", when anything but the peak changed.  alloc: _allocatedSize; peak: its maximum during
++// the round; buf: the rtBuffer screens (fixed buffers on the Jaguar, not in its heap); dyn: the
++// other resources that cannot be reloaded (arrays and strings, flobjects, inventory, verbs,
++// boxes ...); rel: the reloadable ones (rooms, scripts, costumes, sounds, charsets ...); pin: the
++// reloadable ones the expiry could not drop now (locked, or in use); use: those in use (an
++// actor's costume, a running script, the room ...), locked or not; lock: those locked and not
++// in use (the scripts' lockCostume &c.: what a cache that took locks as a wish could drop).
++void ResourceManager::oracleHeapStats(int round, int room) {
++	static uint32 last[8];
++	uint32 buf = 0, dyn = 0, rel = 0, pin = 0, use = 0, lck = 0;
++	for (ResType type = rtFirst; type <= rtLast; type = ResType(type + 1)) {
++		ResId idx = _types[type].size();
++		while (idx-- > 0) {
++			Resource &tmp = _types[type][idx];
++			if (!tmp._address)
++				continue;
++			if (type == rtBuffer)
++				buf += tmp._size;
++			else if (_types[type]._mode == kDynamicResTypeMode)
++				dyn += tmp._size;
++			else {
++				rel += tmp._size;
++				const bool inUse = _vm->isResourceInUse(type, idx) || tmp.isOffHeap();
++				if (tmp.isLocked() || inUse)
++					pin += tmp._size;
++				if (inUse)
++					use += tmp._size;
++				else if (tmp.isLocked())
++					lck += tmp._size;
++			}
++		}
++	}
++	const uint32 now[8] = { (uint32)room, _allocatedSize, buf, dyn, rel, pin, use, lck };
++	if (memcmp(now, last, sizeof(now)) || g_oracleHeapPeak > _allocatedSize)
++		debug(1, "heap %d room %d alloc %d peak %d buf %d dyn %d rel %d pin %d use %d lock %d", round, room,
++		      _allocatedSize, g_oracleHeapPeak, buf, dyn, rel, pin, use, lck);
++	memcpy(last, now, sizeof(now));
++	g_oracleHeapPeak = _allocatedSize;
++}
++
+ void ResourceManager::resourceStats() {
+ 	uint32 lockedSize = 0, lockedNum = 0;
+ 
+diff --git a/engines/scumm/resource.h b/engines/scumm/resource.h
+index 3e684bd..f94fa05 100644
+--- a/engines/scumm/resource.h
++++ b/engines/scumm/resource.h
+@@ -231,6 +231,7 @@ public:
+ 	void increaseResourceCounters();
+ 
+ 	void resourceStats();
++	void oracleHeapStats(int round, int room);	// ORACLE PRINT (jag-samnmax)
+ 
+ //protected:
+ 	bool validateResource(const char *str, ResType type, ResId idx) const;
+diff --git a/engines/scumm/saveload.cpp b/engines/scumm/saveload.cpp
+index d1d7a76..43e5d0c 100644
+--- a/engines/scumm/saveload.cpp
++++ b/engines/scumm/saveload.cpp
+@@ -1722,7 +1722,10 @@ void ScummEngine::saveLoadWithSerializer(Common::Serializer &s) {
+ 		}
+ 
+ 		updateCursor();
+-		_system->warpMouse(x, y);
++		// ORACLE PRINT (jag-samnmax): a run driven by the rounds keeps the saved mouse (the
++		// offscreen window would send back a move to wherever the system put the cursor)
++		if (!ConfMan.hasKey("oracle_rounds"))
++			_system->warpMouse(x, y);
+ 	}
+ 
+ 	// Before V61, we re-used the _haveMsg flag to handle "alternative" speech
+diff --git a/engines/scumm/scumm.cpp b/engines/scumm/scumm.cpp
+index 618aa16..80f755b 100644
+--- a/engines/scumm/scumm.cpp
++++ b/engines/scumm/scumm.cpp
+@@ -124,6 +124,11 @@ using Common::File;
+ #include "common/tokenizer.h"	// ORACLE PRINT
+ #include "graphics/paletteman.h"	// ORACLE PRINT
+ 
++// ORACLE PRINT (jag-samnmax, audio/adlib.cpp): the music timer by the rounds
++extern bool g_oracleRoundTimer;
++void oracleAdlibTick();
++extern bool g_oracleSpeechRounds;	// ORACLE PRINT (jag-samnmax, sound.cpp): the voice by the rounds
++
+ namespace Scumm {
+ 
+ // ORACLE PRINT (jag-indianajonesfoa): a run driven round by round.  oracle_input (the game's
+@@ -134,6 +139,7 @@ namespace Scumm {
+ // words, h = rol(h, 5) + w) and "pal ROUND crc C" when the palette's CRC32 did.
+ struct OracleEv { int round, kind, a, b; };
+ static Common::Array<OracleEv> g_oracleEvs;
++bool g_oracleDropRealMouse = false, g_oracleInjecting = false;	// ORACLE PRINT (jag-samnmax, input.cpp)
+ static uint g_oracleNext;
+ static int g_oracleRound, g_oracleRounds;
+ static uint32 g_oracleSc, g_oraclePal;
+@@ -183,6 +189,8 @@ static uint32 oracleCrc32(const byte *p, int n) {
+ 	return ~c;
+ }
+ 
++extern int g_oracleHeapRound;	// ORACLE PRINT (jag-samnmax, resource.cpp)
++
+ // Use g_scumm from error() ONLY
+ ScummEngine *g_scumm = nullptr;
+ 
+@@ -1873,6 +1881,13 @@ void ScummEngine::setupScumm(const Common::Path &macResourceFile) {
+ 	}
+ 
+ 	_res->setHeapThreshold(400000, maxHeapThreshold);
++	// ORACLE PRINT (jag-samnmax): oracle_heap_max / oracle_heap_min (bytes) replace the thresholds
++	if (ConfMan.hasKey("oracle_heap_max")) {
++		const int mx = ConfMan.getInt("oracle_heap_max");
++		const int mn = ConfMan.hasKey("oracle_heap_min") ? ConfMan.getInt("oracle_heap_min") : mx * 8 / 11;
++		_res->setHeapThreshold(mn, mx);
++		debug(1, "heap thresholds %d %d", mn, mx);
++	}
+ #else
+ 	// RAM is cheap, disk I/O isn't... helps with retaining the resources in COMI and similar
+ 	_res->setHeapThreshold(16 * 1024 * 1024, 32 * 1024 * 1024);
+@@ -2848,7 +2863,12 @@ Common::Error ScummEngine::go() {
+ 	setTotalPlayTime();
+ 
+ 	oracleLoad();	// ORACLE PRINT
++	if (ConfMan.getBool("oracle_heap"))	// ORACLE PRINT (jag-samnmax)
++		g_oracleHeapRound = 0;
++	g_oracleRoundTimer = ConfMan.getBool("oracle_imuse_rounds");	// ORACLE PRINT (jag-samnmax)
++	g_oracleSpeechRounds = ConfMan.getBool("oracle_speech_rounds");	// ORACLE PRINT (jag-samnmax)
+ 	g_oracleRounds = ConfMan.hasKey("oracle_rounds") ? ConfMan.getInt("oracle_rounds") : 0;
++	g_oracleDropRealMouse = ConfMan.hasKey("oracle_rounds");	// ORACLE PRINT (jag-samnmax)
+ 
+ 	_lastWaitTime = _system->getMillis();
+ 
+@@ -3009,18 +3029,37 @@ Common::Error ScummEngine::go() {
+ 				ev.type = Common::EVENT_KEYDOWN;
+ 				ev.kbd = Common::KeyState((Common::KeyCode)e.a, (uint16)e.a);
+ 			}
++			g_oracleInjecting = true;
+ 			parseEvent(ev);
+ 			if (e.kind == 3) {
+ 				ev.type = Common::EVENT_KEYUP;
+ 				parseEvent(ev);
+ 			}
++			g_oracleInjecting = false;
+ 		}
+ 
+ 		waitForTimer(delta * 4);
+ 
+ 		// Run the main loop
+ 		if (!isPaused()) {
++			if (g_oracleHeapRound >= 0)	// ORACLE PRINT (jag-samnmax)
++				g_oracleHeapRound = g_oracleRound;
++			// ORACLE PRINT (jag-samnmax): oracle_imuse_rounds, the music's timer by the rounds
++			// that run (a paused round runs no scripts and no music), as scumm_pc's
++			// advance_audio before scummLoop.  oracle_speech_rounds: the voice's timer first.
++			if (g_oracleSpeechRounds)
++				_sound->oracleSpeechTick(delta);
++			if (g_oracleRoundTimer) {
++				static uint32 oracleTickAcc;
++				oracleTickAcc += (uint32)delta * 250;
++				while (oracleTickAcc >= 60) {
++					oracleTickAcc -= 60;
++					oracleAdlibTick();
++				}
++			}
+ 			scummLoop(delta);
++			if (g_oracleHeapRound >= 0)	// ORACLE PRINT (jag-samnmax)
++				_res->oracleHeapStats(g_oracleRound, _currentRoom);
+ 
+ 			// ORACLE PRINT: the screen's hash and the palette's CRC after the round
+ 			if (g_oracleRounds || !g_oracleEvs.empty()) {
+@@ -3065,6 +3104,25 @@ Common::Error ScummEngine::go() {
+ 					debug(1, "pal %d crc %x", g_oracleRound, c);
+ 				g_oraclePal = c;
+ 				g_oraclePalSet = true;
++				// "cur ROUND crc": the cursor's image, then width, height, hotspot x, y, shown
++				// (1 byte each), the mouse x, y (2 bytes each, big-endian), as scumm_pc --curcrc
++				{	// ORACLE PRINT (jag-samnmax)
++					static uint32 lastCur;
++					static bool lastCurSet = false;
++					const int cw = _cursor.width, ch = _cursor.height;
++					Common::Array<byte> cb(cw * ch + 9);
++					memcpy(cb.data(), _grabbedCursor, cw * ch);
++					byte *t = cb.data() + cw * ch;
++					t[0] = (byte)cw; t[1] = (byte)ch; t[2] = (byte)_cursor.hotspotX; t[3] = (byte)_cursor.hotspotY;
++					t[4] = CursorMan.isVisible() ? 1 : 0;
++					t[5] = (byte)(_mouse.x >> 8); t[6] = (byte)_mouse.x;
++					t[7] = (byte)(_mouse.y >> 8); t[8] = (byte)_mouse.y;
++					const uint32 cc = oracleCrc32(cb.data(), cw * ch + 9);
++					if (!lastCurSet || cc != lastCur)
++						debug(1, "cur %d crc %x", g_oracleRound, cc);
++					lastCur = cc;
++					lastCurSet = true;
++				}
+ 				// oracle_z: the z-plane buffer's hash (all planes, as initBGBuffers sized it),
+ 				// as scumm_pc --zcrc
+ 				if (ConfMan.getBool("oracle_z") && _currentRoom) {
+diff --git a/engines/scumm/sound.cpp b/engines/scumm/sound.cpp
+index 9f57f14..011ea58 100644
+--- a/engines/scumm/sound.cpp
++++ b/engines/scumm/sound.cpp
+@@ -41,6 +41,8 @@
+ #include "audio/decoders/voc.h"
+ #include "audio/decoders/vorbis.h"
+ 
++bool g_oracleSpeechRounds = false;	// ORACLE PRINT (jag-samnmax): see Sound::oracleSpeechTick
++
+ namespace Scumm {
+ 
+ struct MP3OffsetTable {					/* Compressed Sound (.SO3) */
+@@ -384,6 +386,8 @@ void Sound::processSfxQueues() {
+ 			}
+ 		} else if (_vm->_game.heversion >= 60) {
+ 			finished = !isSoundInUse(1);
++		} else if (g_oracleSpeechRounds) {	// ORACLE PRINT (jag-samnmax)
++			finished = !oracleTalkActive();
+ 		} else {
+ 			finished = !_mixer->isSoundHandleActive(*_talkChannelHandle);
+ 		}
+@@ -736,6 +740,43 @@ void Sound::startTalkSound(uint32 offset, uint32 length, int mode, Audio::SoundH
+ 		_digiSndMode |= mode;
+ 		resetSpeechTimer();
+ 		_mouthSyncMode = true;
++
++		// ORACLE PRINT (jag-samnmax): oracle_speech_rounds, the voice's length from its VOC
++		// header (the samples of its sound-data blocks, the first block's time constant), in
++		// jiffies rounded up; the file is left where it was for the stream
++		if (g_oracleSpeechRounds && mode == DIGI_SND_MODE_TALKIE) {
++			const int64 at = file->pos();
++			byte hdr[26];
++			uint64 samples = 0;
++			int tc = -1;
++			_oracleTalkLen = 0;
++			if (file->read(hdr, 26) == 26 && !memcmp(hdr, "Creative Voice File", 19)) {
++				file->seek(at + READ_LE_UINT16(hdr + 20), SEEK_SET);
++				for (;;) {
++					const int t = file->readByte();
++					if (file->eos() || t == 0)
++						break;
++					const uint32 len = file->readByte() | (file->readByte() << 8) | (file->readByte() << 16);
++					if (t == 1) {
++						const int c = file->readByte();
++						file->readByte();
++						if (tc < 0)
++							tc = c;
++						samples += len - 2;
++						file->seek(len - 2, SEEK_CUR);
++					} else {
++						if (t == 2)
++							samples += len;
++						file->seek(len, SEEK_CUR);
++					}
++				}
++			}
++			if (tc >= 0)
++				_oracleTalkLen = (uint32)((samples * 60 * (256 - tc) + 999999) / 1000000);
++			_oracleTalkOn = true;
++			file->seek(at, SEEK_SET);
++			debug(1, "SPEECH start %u samples %u len %u", (uint)origOffset, (uint)samples, _oracleTalkLen);
++		}
+ 	}
+ 
+ 	if (!_soundsPaused && _mixer->isReady()) {
+@@ -824,6 +865,7 @@ void Sound::stopTalkSound() {
+ 		} else {
+ 			_mixer->stopHandle(*_talkChannelHandle);
+ 		}
++		_oracleTalkOn = false;	// ORACLE PRINT (jag-samnmax)
+ 		_digiSndMode &= ~DIGI_SND_MODE_TALKIE;
+ 	}
+ }
+@@ -1213,9 +1255,27 @@ bool Sound::isSfxFinished() const {
+ 	return !_mixer->hasActiveChannelOfType(Audio::Mixer::kSFXSoundType);
+ }
+ 
++// ORACLE PRINT (jag-samnmax): oracle_speech_rounds.  The voice's timer (_curSoundPos, 60 Hz)
++// advances by the game's rounds, delta jiffies before each round that runs (as the music's
++// oracle_imuse_rounds), and the voice has finished when it reaches the length its VOC header
++// gives (startTalkSound), not when the mixer stops: runs repeatable with the voice on, and the
++// same rule as scumm_pc and the Jaguar.  The mixer still plays it.
++
++void Sound::oracleSpeechTick(int delta) {
++	Common::StackLock lock(_speechTimerMutex);
++	if (!_soundsPaused)
++		_curSoundPos += delta;
++}
++
++bool Sound::oracleTalkActive() {
++	return _oracleTalkOn && _curSoundPos < _oracleTalkLen;
++}
++
+ void Sound::incrementSpeechTimer() {
+ 	Common::StackLock lock(_speechTimerMutex);
+ 
++	if (g_oracleSpeechRounds)	// ORACLE PRINT (jag-samnmax)
++		return;
+ 	if (!_soundsPaused)
+ 		_curSoundPos++;
+ }
+@@ -1241,6 +1301,8 @@ void Sound::stopSpeechTimer() {
+ }
+ 
+ bool Sound::speechIsPlaying() {
++	if (g_oracleSpeechRounds)	// ORACLE PRINT (jag-samnmax)
++		return oracleTalkActive();
+ 	return _mixer->isSoundHandleActive(*_talkChannelHandle);
+ }
+ 
+diff --git a/engines/scumm/sound.h b/engines/scumm/sound.h
+index 2b9b1e6..442a8af 100644
+--- a/engines/scumm/sound.h
++++ b/engines/scumm/sound.h
+@@ -98,6 +98,9 @@ protected:
+ 	bool _endOfMouthSync;
+ 	uint16 _mouthSyncTimes[64];
+ 	uint _curSoundPos;
++	// ORACLE PRINT (jag-samnmax): oracle_speech_rounds, the voice's time by the game's rounds
++	bool _oracleTalkOn = false;
++	uint32 _oracleTalkLen = 0;	// jiffies: ceil(samples * 60 * (256 - tc) / 1000000)
+ 
+ 	int16 _currentMusic;	// used by HE games
+ 
+@@ -145,6 +148,8 @@ public:
+ 	void startSpeechTimer();
+ 	void stopSpeechTimer();
+ 	bool speechIsPlaying(); // Used within MIDI iMUSE
++	void oracleSpeechTick(int delta);	// ORACLE PRINT (jag-samnmax)
++	bool oracleTalkActive();	// ORACLE PRINT (jag-samnmax)
+ 
+ 	void saveLoadWithSerializer(Common::Serializer &ser) override;
+ 	void restoreAfterLoad();
+diff --git a/engines/scumm/string.cpp b/engines/scumm/string.cpp
+index ebb998e..44cd7ab 100644
+--- a/engines/scumm/string.cpp
++++ b/engines/scumm/string.cpp
+@@ -1292,7 +1292,7 @@ void ScummEngine::displayDialog() {
+ 				// Special case for HE games
+ 			} else if (_game.id == GID_LOOM && !ConfMan.getBool("subtitles") && (_sound->pollCD())) {
+ 				// Special case for Loom (CD), since it only uses CD audio.for sound
+-			} else if (!ConfMan.getBool("subtitles") && (!_haveActorSpeechMsg || _mixer->isSoundHandleActive(*_sound->_talkChannelHandle))) {
++			} else if (!ConfMan.getBool("subtitles") && (!_haveActorSpeechMsg || _sound->speechIsPlaying())) {	// ORACLE PRINT (jag-samnmax): was the handle (the same without oracle_speech_rounds)
+ 				// Subtitles are turned off, and there is a voice version
+ 				// of this message -> don't print it.
+ 			} else {

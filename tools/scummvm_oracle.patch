@@ -1,0 +1,325 @@
+diff --git a/audio/adlib.cpp b/audio/adlib.cpp
+index f38c0ed..370c06b 100644
+--- a/audio/adlib.cpp
++++ b/audio/adlib.cpp
+@@ -34,6 +34,9 @@
+ #ifdef DEBUG_ADLIB
+ static int g_tick;
+ #endif
++// ORACLE PRINT (jag-indianajonesfoa): the count of OPL timer callbacks, the clock the
++// iMUSE calls and the register writes are stamped with.
++int g_oracle_cb = 0;
+ 
+ // Only include OPL3 when we actually have an AdLib emulator builtin, which
+ // supports OPL3.
+@@ -1607,9 +1610,7 @@ void MidiDriver_ADLIB::adlibWrite(byte reg, byte value) {
+ 	if (_regCache[reg] == value) {
+ 		return;
+ 	}
+-#ifdef DEBUG_ADLIB
+-	debug(6, "%10d: adlibWrite[%x] = %x", g_tick, reg, value);
+-#endif
++	debug(1, "OPL %d %02x %02x", g_oracle_cb, reg, value);	// ORACLE PRINT
+ 	_regCache[reg] = value;
+ 
+ 	_opl->writeReg(reg, value);
+@@ -1632,6 +1633,7 @@ void MidiDriver_ADLIB::adlibWriteSecondary(byte reg, byte value) {
+ #endif
+ 
+ void MidiDriver_ADLIB::onTimer() {
++	g_oracle_cb++;	// ORACLE PRINT
+ 	if (_adlibTimerProc)
+ 		(*_adlibTimerProc)(_adlibTimerParam);
+ 
+diff --git a/engines/scumm/imuse/imuse.cpp b/engines/scumm/imuse/imuse.cpp
+index 62ec034..0b2b86f 100644
+--- a/engines/scumm/imuse/imuse.cpp
++++ b/engines/scumm/imuse/imuse.cpp
+@@ -36,6 +36,8 @@
+ #include "scumm/scumm.h"
+ #include "scumm/sound.h"
+ 
++extern int g_oracle_cb;	// ORACLE PRINT (audio/adlib.cpp)
++
+ namespace Scumm {
+ 
+ ////////////////////////////////////////
+@@ -456,12 +458,19 @@ void IMuseInternal::saveLoadIMuse(Common::Serializer &s, ScummEngine *scumm, boo
+ 
+ bool IMuseInternal::get_sound_active(int sound) const {
+ 	Common::StackLock lock(_mutex);
+-	return getSoundStatus_internal(sound, false) != 0;
++	bool r = getSoundStatus_internal(sound, false) != 0;
++	debug(1, "IMUSE %d active %d = %d", g_oracle_cb, sound, r);	// ORACLE PRINT
++	return r;
+ }
+ 
+ int32 IMuseInternal::doCommand(int numargs, int a[]) {
+ 	Common::StackLock lock(_mutex);
+-	return doCommand_internal(numargs, a);
++	int32 r = doCommand_internal(numargs, a);
++	debugN(1, "IMUSE %d command %d", g_oracle_cb, numargs);	// ORACLE PRINT
++	for (int i = 0; i < numargs; i++)
++		debugN(1, " %d", a[i]);
++	debug(1, " = %d", r);
++	return r;
+ }
+ 
+ 
+@@ -528,6 +537,7 @@ void IMuseInternal::setMusicVolume(int vol) {
+ 	}
+ 
+ 	Common::StackLock lock(_mutex);
++	debug(1, "IMUSE %d musicVolume %d", g_oracle_cb, vol);	// ORACLE PRINT
+ 	if (vol > 255)
+ 		vol = 255;
+ 	if (_music_volume == vol)
+@@ -554,22 +564,27 @@ void IMuseInternal::setSfxVolume(int vol) {
+ 
+ void IMuseInternal::startSound(int sound) {
+ 	Common::StackLock lock(_mutex);
+-	startSound_internal(sound);
++	bool r = startSound_internal(sound);
++	debug(1, "IMUSE %d start %d = %d", g_oracle_cb, sound, r);	// ORACLE PRINT
+ }
+ 
+ void IMuseInternal::stopSound(int sound) {
+ 	Common::StackLock lock(_mutex);
+-	stopSound_internal(sound);
++	int r = stopSound_internal(sound);
++	debug(1, "IMUSE %d stop %d = %d", g_oracle_cb, sound, r);	// ORACLE PRINT
+ }
+ 
+ void IMuseInternal::stopAllSounds() {
+ 	Common::StackLock lock(_mutex);
+ 	stopAllSounds_internal();
++	debug(1, "IMUSE %d stopAll", g_oracle_cb);	// ORACLE PRINT
+ }
+ 
+ int IMuseInternal::getSoundStatus(int sound) const {
+ 	Common::StackLock lock(_mutex);
+-	return getSoundStatus_internal(sound, true);
++	int r = getSoundStatus_internal(sound, true);
++	debug(1, "IMUSE %d status %d = %d", g_oracle_cb, sound, r);	// ORACLE PRINT
++	return r;
+ }
+ 
+ int IMuseInternal::getMusicTimer() {
+@@ -583,6 +598,7 @@ int IMuseInternal::getMusicTimer() {
+ 				best_time = timer;
+ 		}
+ 	}
++	debug(1, "IMUSE %d timer = %d", g_oracle_cb, best_time);	// ORACLE PRINT
+ 	return best_time;
+ }
+ 
+diff --git a/engines/scumm/scumm.cpp b/engines/scumm/scumm.cpp
+index 3c4e568..618aa16 100644
+--- a/engines/scumm/scumm.cpp
++++ b/engines/scumm/scumm.cpp
+@@ -120,8 +120,69 @@
+ 
+ using Common::File;
+ 
++#include "common/fs.h"	// ORACLE PRINT
++#include "common/tokenizer.h"	// ORACLE PRINT
++#include "graphics/paletteman.h"	// ORACLE PRINT
++
+ namespace Scumm {
+ 
++// ORACLE PRINT (jag-indianajonesfoa): a run driven round by round.  oracle_input (the game's
++// ini section) is scumm_pc's input file (--events-out: "ROUND move X Y", "ROUND down L|R",
++// "ROUND up L|R", "ROUND key ASCII"), each event handed to parseEvent before round ROUND's
++// wait, as scumm_pc applies it; oracle_rounds ends the run after that many rounds.  After each
++// round, "sc ROUND crc H" when the screen's hash changed (csrc/scumm/checkhash.h: big-endian
++// words, h = rol(h, 5) + w) and "pal ROUND crc C" when the palette's CRC32 did.
++struct OracleEv { int round, kind, a, b; };
++static Common::Array<OracleEv> g_oracleEvs;
++static uint g_oracleNext;
++static int g_oracleRound, g_oracleRounds;
++static uint32 g_oracleSc, g_oraclePal;
++static bool g_oracleScSet, g_oraclePalSet;
++
++static void oracleLoad() {
++	if (!ConfMan.hasKey("oracle_input"))
++		return;
++	Common::FSNode node(ConfMan.getPath("oracle_input"));
++	Common::SeekableReadStream *s = node.createReadStream();
++	if (!s) {
++		warning("oracle_input: cannot read %s", node.getPath().toString().c_str());
++		return;
++	}
++	while (!s->eos() && !s->err()) {
++		Common::String line = s->readLine();
++		Common::StringTokenizer tok(line, " \t\r");
++		Common::String t0 = tok.nextToken(), t1 = tok.nextToken(), t2 = tok.nextToken(), t3 = tok.nextToken();
++		if (t0.empty() || t0[0] == '#' || t1.empty())
++			continue;
++		OracleEv e;
++		e.round = atoi(t0.c_str());
++		e.a = e.b = 0;
++		if (t1 == "move") {
++			e.kind = 0; e.a = atoi(t2.c_str()); e.b = atoi(t3.c_str());
++		} else if (t1 == "down" || t1 == "up") {
++			e.kind = t1 == "down" ? 1 : 2; e.a = (t2 == "R" || t2 == "r");
++		} else if (t1 == "key") {
++			e.kind = 3; e.a = atoi(t2.c_str());
++		} else {
++			warning("oracle_input: cannot read '%s'", line.c_str());
++			continue;
++		}
++		g_oracleEvs.push_back(e);
++	}
++	delete s;
++	debug(1, "oracle_input: %d events", (int)g_oracleEvs.size());
++}
++
++static uint32 oracleCrc32(const byte *p, int n) {
++	uint32 c = 0xFFFFFFFF;
++	while (n--) {
++		c ^= *p++;
++		for (int k = 0; k < 8; k++)
++			c = (c >> 1) ^ (0xEDB88320 & (0 - (c & 1)));
++	}
++	return ~c;
++}
++
+ // Use g_scumm from error() ONLY
+ ScummEngine *g_scumm = nullptr;
+ 
+@@ -2786,6 +2847,9 @@ Common::Error ScummEngine::go() {
+ 
+ 	setTotalPlayTime();
+ 
++	oracleLoad();	// ORACLE PRINT
++	g_oracleRounds = ConfMan.hasKey("oracle_rounds") ? ConfMan.getInt("oracle_rounds") : 0;
++
+ 	_lastWaitTime = _system->getMillis();
+ 
+ 	// If requested, load a save game instead of running the boot script
+@@ -2925,12 +2989,125 @@ Common::Error ScummEngine::go() {
+ 		// but this way if it overshoots that time will count as part
+ 		// of the main loop.
+ 
++		// ORACLE PRINT: this round's events (oracle_input)
++		while (g_oracleNext < g_oracleEvs.size() && g_oracleEvs[g_oracleNext].round <= g_oracleRound) {
++			const OracleEv &e = g_oracleEvs[g_oracleNext++];
++			const int m = (_textSurfaceMultiplier == 2 || _macScreen || _renderMode == Common::kRenderCGA_BW || _enableEGADithering) ? 2 : 1;
++			Common::Event ev;
++			// a move goes there; a click or a key happens where the mouse is
++			if (e.kind == 0)
++				ev.mouse = Common::Point(e.a * m, e.b * m);
++			else
++				ev.mouse = Common::Point(_mouse.x * m, _mouse.y * m);
++			if (e.kind == 0)
++				ev.type = Common::EVENT_MOUSEMOVE;
++			else if (e.kind == 1)
++				ev.type = e.a ? Common::EVENT_RBUTTONDOWN : Common::EVENT_LBUTTONDOWN;
++			else if (e.kind == 2)
++				ev.type = e.a ? Common::EVENT_RBUTTONUP : Common::EVENT_LBUTTONUP;
++			else {
++				ev.type = Common::EVENT_KEYDOWN;
++				ev.kbd = Common::KeyState((Common::KeyCode)e.a, (uint16)e.a);
++			}
++			parseEvent(ev);
++			if (e.kind == 3) {
++				ev.type = Common::EVENT_KEYUP;
++				parseEvent(ev);
++			}
++		}
++
+ 		waitForTimer(delta * 4);
+ 
+ 		// Run the main loop
+ 		if (!isPaused()) {
+ 			scummLoop(delta);
+ 
++			// ORACLE PRINT: the screen's hash and the palette's CRC after the round
++			if (g_oracleRounds || !g_oracleEvs.empty()) {
++				Graphics::Surface *s = _system->lockScreen();
++				const int st = s->w >= 640 ? 2 : 1;
++				uint32 h = 0x9E3779B9;
++				for (int y = 0; y < 200; y++) {
++					const byte *r = (const byte *)s->getBasePtr(0, y * st);
++					for (int x = 0; x < 320; x += 4)
++						h = ((h << 5) | (h >> 27)) + ((uint32)r[x * st] << 24 | (uint32)r[(x + 1) * st] << 16 |
++						                              (uint32)r[(x + 2) * st] << 8 | r[(x + 3) * st]);
++				}
++				// oracle_dump "R1,R2,...": those rounds' screens as PPMs in the save path
++				if (ConfMan.hasKey("oracle_dump")) {
++					Common::StringTokenizer rt(ConfMan.get("oracle_dump"), ",");
++					while (!rt.empty()) {
++						if (atoi(rt.nextToken().c_str()) != g_oracleRound)
++							continue;
++						byte pl[768];
++						_system->getPaletteManager()->grabPalette(pl, 0, 256);
++						Common::DumpFile df;
++						if (df.open(ConfMan.getPath("savepath").appendComponent(Common::String::format("sc%05d.ppm", g_oracleRound)))) {
++							df.writeString("P6\n320 200\n255\n");
++							for (int y = 0; y < 200; y++) {
++								const byte *r = (const byte *)s->getBasePtr(0, y * st);
++								for (int x = 0; x < 320; x++)
++									df.write(pl + 3 * r[x * st], 3);
++							}
++							df.close();
++						}
++					}
++				}
++				_system->unlockScreen();
++				if (!g_oracleScSet || h != g_oracleSc)
++					debug(1, "sc %d crc %x", g_oracleRound, h);
++				g_oracleSc = h;
++				g_oracleScSet = true;
++				byte pal[768];
++				_system->getPaletteManager()->grabPalette(pal, 0, 256);
++				const uint32 c = oracleCrc32(pal, 768);
++				if (!g_oraclePalSet || c != g_oraclePal)
++					debug(1, "pal %d crc %x", g_oracleRound, c);
++				g_oraclePal = c;
++				g_oraclePalSet = true;
++				// oracle_z: the z-plane buffer's hash (all planes, as initBGBuffers sized it),
++				// as scumm_pc --zcrc
++				if (ConfMan.getBool("oracle_z") && _currentRoom) {
++					static uint32 lastZ;
++					static bool zSet;
++					const byte *zm = getResourceAddress(rtBuffer, 9);
++					if (zm) {
++						const uint32 n = (uint32)(_roomHeight + 4) * _gdi->_numStrips * _gdi->_numZBuffer;
++						uint32 zh = 0x9E3779B9, k;
++						for (k = 0; k + 4 <= n; k += 4)
++							zh = ((zh << 5) | (zh >> 27)) + ((uint32)zm[k] << 24 | (uint32)zm[k + 1] << 16 | (uint32)zm[k + 2] << 8 | zm[k + 3]);
++						if (k < n) {
++							uint32 w = 0;
++							for (uint32 j = 0; k + j < n; j++)
++								w |= (uint32)zm[k + j] << (24 - 8 * j);
++							zh = ((zh << 5) | (zh >> 27)) + w;
++						}
++						if (!zSet || zh != lastZ)
++							debug(1, "z %d crc %x", g_oracleRound, zh);
++						lastZ = zh;
++						zSet = true;
++					}
++				}
++				// oracle_acts: the actors in the room after each round, as scumm_pc --acts
++				if (ConfMan.getBool("oracle_acts")) {
++					for (int i = 1; i < _numActors; i++) {
++						const Actor *a = _actors[i];
++						if (!a->isInCurrentRoom())
++							continue;
++						Common::String cp;
++						for (int k = 0; k < 16; k++)
++							cp += Common::String::format(" %x", a->_cost.curpos[k]);
++						debug(1, "act %d %d %d,%d el %d mv %d box %d sc %d,%d fa %d fr %d ap %d/%d st %x vis %d cos %d cur%s",
++						      g_oracleRound, i, a->getPos().x, a->getPos().y, a->getElevation(), a->_moving, a->_walkbox,
++						      a->_scalex, a->_scaley, a->getFacing(), a->_frame, a->getAnimProgress(), a->getAnimSpeed(),
++						      a->_cost.stopped, a->_visible, a->_costume, cp.c_str());
++					}
++				}
++			}
++			g_oracleRound++;
++			if (g_oracleRounds && g_oracleRound >= g_oracleRounds)
++				quitGame();
++
+ 			// The Mac GUI is updated after the engine has had a
+ 			// chance to update the screen. That way, it can draw
+ 			// things over the regular graphics, if needed.

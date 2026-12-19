@@ -1,0 +1,41 @@
+# The game's data and anything derived from it: NEVER in the repository
+# (commercial game: the build reads the user's own copy, BYOA).  By directory first,
+# because some game files have no extension (TESTMIDI, TESTWAVE).
+build/
+cart/
+data/
+CD/
+!/csrc/cd/
+SAMNMAX/
+MI_1/
+MI_2/
+*.000
+*.001
+*.SOU
+*.EXE
+*.MSD
+*.WSD
+*.RSC
+*.LEC
+*.LFL
+*.img
+*.jcd
+*.j64
+*.bin
+*.cue
+*.voc
+*.VOC
+*.wav
+TESTMIDI
+TESTWAVE
+docs/m0_expected*.png
+__pycache__/
+
+# Generated at every build: tools/memory_map.py (include/, csrc/mem_map.h),
+# tools/opl2.py (include/opl2*.inc), tools/input_table.py (csrc/jag/input_table.h)
+/include/
+csrc/mem_map.h
+csrc/jag/input_table.h
+
+# This machine's paths (local.ini.example says what goes there)
+local.ini
